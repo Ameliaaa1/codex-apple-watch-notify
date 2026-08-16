@@ -1,0 +1,6 @@
+{
+  "reminder_delay_seconds": 30,
+  "failure_watchdog_enabled": true,
+  "failure_timeout_minutes": 10,
+  "complete_previous_on_prompt": true
+}

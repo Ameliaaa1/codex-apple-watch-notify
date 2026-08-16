@@ -2,14 +2,18 @@
 
 ## Data flow
 
-Codex passes a local JSON event to the notifier. The notifier checks only the
-top-level `type` field. It never writes or forwards prompt text, assistant
-messages, source code, or the working directory to Apple Reminders.
+Codex passes local JSON events to the notifier. The completion handler uses
+only the event type, thread ID, and turn ID. The `UserPromptSubmit` hook uses
+only its event name, session ID, and turn ID. It never writes prompt text,
+assistant messages, source code, or the working directory to Apple Reminders
+or runtime state.
 
-The reminder contains fixed text:
+Reminders contain fixed text:
 
-- title: `Codex task complete`
-- body: `Codex has finished the current turn.`
+- completion title: `Codex task complete`
+- completion body: `Codex has finished the current turn.`
+- timeout title: `Codex may need attention`
+- timeout body: `No completion signal was received. Open Codex and retry if the task stopped.`
 
 Delivery uses the user's configured iCloud Reminders account.
 
@@ -22,13 +26,35 @@ previous command with the original Codex payload, preserving its behavior.
 The installer refuses multiline, non-string, duplicate, or non-top-level
 `notify` definitions instead of trying to reinterpret them.
 
+## Hook compatibility
+
+The installer merges one asynchronous `UserPromptSubmit` command into
+`~/.codex/hooks.json`. Existing event groups and handlers are preserved.
+Reinstallation deduplicates the project command, and uninstall removes only the
+exact command saved in the installation state. Codex requires the user to trust
+non-managed hooks through `/hooks` before they run.
+
+## Runtime state and concurrency
+
+`runtime-state.json` stores session IDs, turn IDs, random generation IDs,
+timestamps, status labels, and Apple reminder IDs. It does not store prompts or
+responses. A file lock and atomic replacement protect updates from concurrent
+Codex conversations. Before and after AppleScript delivery, workers verify that
+the turn is still current; a reminder produced by a stale worker is immediately
+completed.
+
+The watchdog is a detached local process that waits for the configured timeout.
+It does not inspect network traffic. A timeout is only a suspected interruption,
+and the project never automatically resubmits a prompt.
+
 ## Config safety
 
-- Existing config is backed up with a timestamp.
+- Existing config and hooks files are backed up with a timestamp.
 - Writes use a temporary file in the same directory followed by `os.replace`.
 - Existing file permissions are preserved.
-- Reinstallation does not chain the notifier to itself.
-- Uninstall changes the config only if it still points to this notifier.
+- Reinstallation does not chain the notifier to itself or duplicate its hook.
+- Uninstall changes config only if it still points to this notifier.
+- Uninstall removes only this project's exact hook command.
 - The iCloud reminder list is never deleted automatically.
 
 ## Logs
@@ -40,4 +66,5 @@ payload. Logs rotate at approximately 64 KiB.
 
 The installer changes the user-level Codex configuration and installs files
 under the user's Codex directory. Review `install.sh`, `src/config_manager.py`,
-and `src/notifier.py` before installation.
+and `src/notifier.py` before installation. Use `/hooks` to review and explicitly
+trust the installed lifecycle hook.
