@@ -45,4 +45,5 @@ shutil.rmtree(target)
 PY
 
 echo "Uninstalled Codex Apple Watch Notify and restored the previous notify command."
+echo "The project's UserPromptSubmit hook was removed from hooks.json."
 echo "The iCloud Reminders list named Codex was left intact."

@@ -9,6 +9,28 @@
 5. Open the iPhone Watch app and allow Reminders notifications.
 6. Check Focus and notification-summary settings.
 7. Restart Codex so it reloads `~/.codex/config.toml`.
+8. In Codex, run `/hooks` and trust the installed `UserPromptSubmit` hook.
+
+## Old reminders are not completed automatically
+
+Run `/hooks` in Codex and confirm that the `UserPromptSubmit` hook is trusted.
+Then inspect `~/.codex/notifiers/apple-reminders/notifier.log`. Automatic
+completion happens only when you submit the next prompt in the same conversation.
+It intentionally does not complete reminders belonging to other conversations.
+
+## A task is still running when the attention alert appears
+
+The watchdog detects a missing completion signal, not a definitive network
+failure. Increase `failure_timeout_minutes` in
+`~/.codex/notifiers/apple-reminders/settings.json`, or set
+`failure_watchdog_enabled` to `false`. Restart Codex after changing settings.
+
+## No attention alert appears after a reconnect failure
+
+The watchdog starts from the `UserPromptSubmit` hook. Confirm the hook is trusted
+with `/hooks`, check that `failure_watchdog_enabled` is `true`, and verify that
+the timeout has elapsed. It cannot detect a failure for a turn that started
+before the hook was installed or trusted.
 
 ## The alert appears on iPhone but not Apple Watch
 
