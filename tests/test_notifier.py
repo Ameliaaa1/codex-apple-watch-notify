@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,9 @@ class NotifierTests(unittest.TestCase):
             "LOG_PATH": self.root / "notifier.log",
         }
         self.patchers = [mock.patch.object(notifier, name, value) for name, value in replacements.items()]
+        self.patchers.append(
+            mock.patch.dict(notifier.os.environ, {"CODEX_HOME": str(self.root)})
+        )
         for patcher in self.patchers:
             patcher.start()
 
@@ -236,7 +240,54 @@ class NotifierTests(unittest.TestCase):
             notifier, "upsert_reminder", return_value=(True, "test-reminder")
         ) as upsert:
             self.assertTrue(notifier.deliver_test_reminder())
-        upsert.assert_called_once_with("test-reminder", "success", 30)
+        upsert.assert_called_once_with("test-reminder", "test", 30)
+
+    def test_session_name_prefers_user_name_from_local_state(self) -> None:
+        database = sqlite3.connect(self.root / "state_5.sqlite")
+        database.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, name TEXT)"
+        )
+        database.execute(
+            "INSERT INTO threads (id, title, name) VALUES (?, ?, ?)",
+            ("thread-1", "Generated title", "My renamed session"),
+        )
+        database.commit()
+        database.close()
+        self.assertEqual(
+            notifier.session_name("thread-1", "project"),
+            "My renamed session",
+        )
+
+    def test_session_name_falls_back_to_working_directory(self) -> None:
+        self.assertEqual(
+            notifier.session_name("thread-1", "my-project"),
+            "my-project",
+        )
+
+    def test_only_directory_name_is_kept_for_fallback(self) -> None:
+        with mock.patch.object(notifier, "spawn_worker", return_value=True):
+            notifier.handle_user_prompt_submit(
+                {
+                    "hook_event_name": "UserPromptSubmit",
+                    "session_id": "thread-1",
+                    "turn_id": "turn-1",
+                    "cwd": "/private/work/my-project",
+                }
+            )
+        current = self.runtime_state()["sessions"]["thread-1"]
+        self.assertEqual(current["directory_name"], "my-project")
+        self.assertNotIn("/private/work", json.dumps(current))
+
+    def test_reminder_text_includes_session_name_and_accurate_status(self) -> None:
+        title, body = notifier.reminder_text("success", "Fix checkout bug") or ("", "")
+        self.assertEqual(title, "Codex turn ended · Fix checkout bug")
+        self.assertEqual(body, "This Codex turn has ended.")
+        self.assertNotIn("task complete", f"{title} {body}".lower())
+
+    def test_manual_test_does_not_claim_a_task_completed(self) -> None:
+        title, body = notifier.reminder_text("test", None) or ("", "")
+        self.assertEqual(title, "Codex notification test")
+        self.assertIn("no Codex task was completed", body)
 
     def test_invalid_json_is_ignored(self) -> None:
         with mock.patch.object(notifier, "spawn_worker") as spawn:

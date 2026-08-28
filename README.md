@@ -1,6 +1,6 @@
 # Codex Apple Watch Notify
 
-Get simple Codex lifecycle alerts on your iPhone and Apple Watch. Version 0.2
+Get simple Codex lifecycle alerts on your iPhone and Apple Watch. Version 0.2.1
 notifies you when a turn completes, warns when a completion signal is missing,
 and automatically completes the previous reminder when you continue that
 conversation. It uses only Apple Reminders and iCloud—no webhook, push provider,
@@ -18,8 +18,10 @@ Normal completion → agent-turn-complete → cancel watchdog → completion rem
 No completion signal before timeout ─────────────────────→ attention reminder
 ```
 
-The notifier sends fixed text only. It does not copy the prompt, assistant
-message, source code, or working directory into the reminder.
+Each reminder includes the Codex conversation name so parallel conversations
+are distinguishable. It does not copy the full prompt, assistant message, source
+code, or working directory into the reminder. If the local Codex title cannot
+be read, the working-directory name is used as a fallback.
 
 The timeout alert is deliberately phrased **“Codex may need attention.”** Codex's
 legacy notification command does not report failures, so a missing completion
@@ -133,7 +135,7 @@ See [Security](docs/security.md). The short version:
 
 - no third-party network service;
 - no API key or webhook;
-- no conversation content in reminders, runtime state, or logs;
+- only the conversation title—not full prompts or responses—is added to reminders;
 - atomic config writes and timestamped backups;
 - per-conversation, race-safe lifecycle state;
 - safe refusal for unsupported config shapes; and

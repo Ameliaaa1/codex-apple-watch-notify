@@ -6,6 +6,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -25,10 +26,12 @@ SETTINGS_PATH = INSTALL_DIR / "settings.json"
 LOG_PATH = INSTALL_DIR / "notifier.log"
 MAX_LOG_BYTES = 64 * 1024
 REMINDER_LIST = "Codex"
-SUCCESS_TITLE = "Codex task complete"
-SUCCESS_BODY = "Codex has finished the current turn."
-FAILURE_TITLE = "Codex may need attention"
+SUCCESS_BODY = "This Codex turn has ended."
 FAILURE_BODY = "No completion signal was received. Open Codex and retry if the task stopped."
+TEST_TITLE = "Codex notification test"
+TEST_BODY = "Setup test only — no Codex task was completed."
+SUCCESS_PREFIX = "Codex turn ended"
+FAILURE_PREFIX = "Codex may need attention"
 DEFAULT_SETTINGS: dict[str, Any] = {
     "reminder_delay_seconds": 30,
     "failure_watchdog_enabled": True,
@@ -36,6 +39,88 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "complete_previous_on_prompt": True,
 }
 SESSION_RETENTION_SECONDS = 30 * 24 * 60 * 60
+MAX_SESSION_NAME_LENGTH = 80
+
+
+def codex_home() -> Path:
+    configured = os.environ.get("CODEX_HOME")
+    if configured:
+        return Path(configured).expanduser()
+    if INSTALL_DIR.name == "apple-reminders" and INSTALL_DIR.parent.name == "notifiers":
+        return INSTALL_DIR.parent.parent
+    return Path.home() / ".codex"
+
+
+def normalize_session_name(value: str) -> str:
+    normalized = " ".join(value.split())
+    if len(normalized) <= MAX_SESSION_NAME_LENGTH:
+        return normalized
+    return normalized[: MAX_SESSION_NAME_LENGTH - 1].rstrip() + "…"
+
+
+def read_session_name(session_id: str) -> str | None:
+    """Read the user-visible name from Codex's local state, when available."""
+    for database_path in (
+        codex_home() / "state_5.sqlite",
+        codex_home() / "sqlite" / "state_5.sqlite",
+    ):
+        if not database_path.is_file():
+            continue
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(
+                database_path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=0.2,
+            )
+            try:
+                row = connection.execute(
+                    "SELECT COALESCE(NULLIF(name, ''), NULLIF(title, '')) "
+                    "FROM threads WHERE id = ?",
+                    (session_id,),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                row = connection.execute(
+                    "SELECT NULLIF(title, '') FROM threads WHERE id = ?",
+                    (session_id,),
+                ).fetchone()
+        except sqlite3.Error:
+            continue
+        finally:
+            if connection is not None:
+                connection.close()
+        if row and isinstance(row[0], str):
+            name = normalize_session_name(row[0])
+            if name:
+                return name
+    return None
+
+
+def working_directory_name(cwd: Any) -> str | None:
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    name = normalize_session_name(Path(cwd).name)
+    return name or None
+
+
+def session_name(session_id: str, directory_name: str | None) -> str:
+    stored_name = read_session_name(session_id)
+    if stored_name:
+        return stored_name
+    if isinstance(directory_name, str) and directory_name:
+        return normalize_session_name(directory_name)
+    return f"session {session_id[:8]}"
+
+
+def reminder_text(kind: str, conversation_name: str | None) -> tuple[str, str] | None:
+    if kind == "test":
+        return TEST_TITLE, TEST_BODY
+    display_name = normalize_session_name(conversation_name or "Codex session")
+    if kind == "success":
+        return f"{SUCCESS_PREFIX} · {display_name}", SUCCESS_BODY
+    if kind == "failure":
+        return f"{FAILURE_PREFIX} · {display_name}", FAILURE_BODY
+    return None
 
 
 def log(message: str) -> None:
@@ -236,13 +321,16 @@ def complete_reminder(reminder_id: str) -> bool:
     return ok
 
 
-def upsert_reminder(reminder_id: str | None, kind: str, delay_seconds: int) -> tuple[bool, str]:
-    if kind == "success":
-        title, body = SUCCESS_TITLE, SUCCESS_BODY
-    elif kind == "failure":
-        title, body = FAILURE_TITLE, FAILURE_BODY
-    else:
+def upsert_reminder(
+    reminder_id: str | None,
+    kind: str,
+    delay_seconds: int,
+    conversation_name: str | None = None,
+) -> tuple[bool, str]:
+    text = reminder_text(kind, conversation_name)
+    if text is None:
         return False, ""
+    title, body = text
     ok, output = run_osascript(
         reminder_upsert_script(delay_seconds),
         [REMINDER_LIST, title, body, reminder_id or ""],
@@ -267,7 +355,7 @@ def deliver_test_reminder() -> bool:
     settings = load_settings()
     ok, delivered_id = upsert_reminder(
         reminder_id,
-        "success",
+        "test",
         int(settings["reminder_delay_seconds"]),
     )
     if not ok:
@@ -325,6 +413,7 @@ def handle_user_prompt_submit(payload: dict[str, Any]) -> int:
             "started_at": now,
             "updated_at": now,
             "reminder_id": previous_reminder_id,
+            "directory_name": working_directory_name(payload.get("cwd")),
         }
 
     if settings["complete_previous_on_prompt"] and previous_reminder_id:
@@ -373,6 +462,9 @@ def handle_completion(payload_text: str) -> int:
         current["generation"] = generation
         current["status"] = "completed"
         current["updated_at"] = now
+        directory_name = working_directory_name(payload.get("cwd"))
+        if directory_name:
+            current["directory_name"] = directory_name
 
     return 0 if spawn_worker(["--deliver", "success", session_id, turn_id, generation]) else 1
 
@@ -412,9 +504,15 @@ def deliver_if_current(kind: str, session_id: str, turn_id: str, generation: str
         reminder_id = current.get("reminder_id")
         if not isinstance(reminder_id, str):
             reminder_id = None
+        directory_name = (
+            current.get("directory_name")
+            if isinstance(current.get("directory_name"), str)
+            else None
+        )
 
     delay = int(settings["reminder_delay_seconds"]) if kind == "success" else 1
-    ok, delivered_id = upsert_reminder(reminder_id, kind, delay)
+    conversation_name = session_name(session_id, directory_name)
+    ok, delivered_id = upsert_reminder(reminder_id, kind, delay, conversation_name)
     if not ok:
         return 1
 

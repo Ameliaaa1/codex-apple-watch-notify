@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- Include the Codex conversation name in completion and attention reminders.
+- Rename completion alerts to “Codex turn ended” because the Codex notification
+  event means a turn ended, not that the entire task succeeded.
+- Give installation tests a distinct title that cannot be mistaken for a real
+  task notification.
+
 ## 0.2.0
 
 - Add a configurable watchdog that sends a cautious attention reminder when no

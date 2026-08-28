@@ -3,17 +3,20 @@
 ## Data flow
 
 Codex passes local JSON events to the notifier. The completion handler uses
-only the event type, thread ID, and turn ID. The `UserPromptSubmit` hook uses
-only its event name, session ID, and turn ID. It never writes prompt text,
-assistant messages, source code, or the working directory to Apple Reminders
-or runtime state.
+the event type, thread ID, turn ID, and working directory. The
+`UserPromptSubmit` hook uses its event name, session ID, turn ID, and working
+directory. The notifier reads the user-visible conversation name from Codex's
+local SQLite state and includes that title in Apple Reminders. It never includes
+the full prompt, assistant message, source code, or working-directory path.
 
-Reminders contain fixed text:
+Reminders contain a fixed status plus the conversation name:
 
-- completion title: `Codex task complete`
-- completion body: `Codex has finished the current turn.`
-- timeout title: `Codex may need attention`
+- completion title: `Codex turn ended · <conversation name>`
+- completion body: `This Codex turn has ended.`
+- timeout title: `Codex may need attention · <conversation name>`
 - timeout body: `No completion signal was received. Open Codex and retry if the task stopped.`
+- installation-test title: `Codex notification test`
+- installation-test body: `Setup test only — no Codex task was completed.`
 
 Delivery uses the user's configured iCloud Reminders account.
 
@@ -37,11 +40,12 @@ non-managed hooks through `/hooks` before they run.
 ## Runtime state and concurrency
 
 `runtime-state.json` stores session IDs, turn IDs, random generation IDs,
-timestamps, status labels, and Apple reminder IDs. It does not store prompts or
-responses. A file lock and atomic replacement protect updates from concurrent
-Codex conversations. Before and after AppleScript delivery, workers verify that
-the turn is still current; a reminder produced by a stale worker is immediately
-completed.
+timestamps, status labels, Apple reminder IDs, and only the working directory's
+basename for title fallback. It does not store prompts, responses, or full
+working-directory paths. A file lock and atomic replacement protect updates
+from concurrent Codex conversations. Before and after AppleScript delivery,
+workers verify that the turn is still current; a reminder produced by a stale
+worker is immediately completed.
 
 The watchdog is a detached local process that waits for the configured timeout.
 It does not inspect network traffic. A timeout is only a suspected interruption,
